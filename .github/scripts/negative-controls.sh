@@ -115,7 +115,7 @@ control() {
     bad "${name}: gate accepted the regression"
     return
   fi
-  if printf '%s' "${out}" | grep -qF "${expect}"; then
+  if printf '%s' "${out}" | grep -F "${expect}" >/dev/null; then
     ok "${name}: rejected — ${expect}"
   else
     bad "${name}: rejected, but not for the expected reason" \
@@ -303,7 +303,7 @@ control unpinned-image \
 
 control unpinned-proxy-digest \
   "is not digest-pinned" \
-  sed -i "s|nginxinc/nginx-unprivileged:1.27-alpine@sha256:[0-9a-f]*|nginxinc/nginx-unprivileged:1.27-alpine|g" "${COMPOSE}"
+  sed -i -E "s|(nginxinc/nginx-unprivileged:[^@}]+)@sha256:[0-9a-f]+|\1|g" "${COMPOSE}"
 
 control stale-documented-image \
   "Stale TrailMQ image reference" \

@@ -1,6 +1,6 @@
 # Secure MQTT Core
 
-`secure-mqtt-core` is the runnable TrailMQ 3.1.1 evaluation recipe. It combines
+`secure-mqtt-core` is the runnable TrailMQ 3.1.2 evaluation recipe. It combines
 standard MQTT transport, two-stage authorization, queue/policy controls, a
 review-oriented UI, and a hash-linked system/action audit record.
 
@@ -26,9 +26,9 @@ allow/deny/evidence proof.
 
 | Service | Default image | Responsibility |
 | --- | --- | --- |
-| backend | `rainergewalt/trailmq-backend:3.1.1` | MQTT, REST API, policy enforcement, persistence, audit |
-| frontend | `rainergewalt/trailmq-frontend:3.1.1` | Evaluation Preview |
-| nginx | `nginxinc/nginx-unprivileged:1.27-alpine` (digest-pinned) | Local reverse proxy |
+| backend | `rainergewalt/trailmq-backend:3.1.2` | MQTT, REST API, policy enforcement, persistence, audit |
+| frontend | `rainergewalt/trailmq-frontend:3.1.2` | Evaluation Preview |
+| nginx | `nginxinc/nginx-unprivileged:1.30-alpine` (digest-pinned) | Local reverse proxy |
 
 All three containers run as a non-root user with every Linux capability dropped,
 `no-new-privileges` set and a read-only root filesystem. The only writable paths
@@ -69,8 +69,8 @@ cp .env.example .env
 ```env
 TRAILMQ_HTTP_PORT=8080
 TRAILMQ_MQTT_TLS_PORT=8884
-TRAILMQ_BACKEND_IMAGE=rainergewalt/trailmq-backend:3.1.1
-TRAILMQ_FRONTEND_IMAGE=rainergewalt/trailmq-frontend:3.1.1
+TRAILMQ_BACKEND_IMAGE=rainergewalt/trailmq-backend:3.1.2
+TRAILMQ_FRONTEND_IMAGE=rainergewalt/trailmq-frontend:3.1.2
 ```
 
 Restart with `./trailmq down` followed by `./trailmq start`.
@@ -316,6 +316,29 @@ Do not treat a Preview counter alone as proof that a publish was delivered.
 
 See the repository [evaluation boundaries](../../README.md#trust-and-evidence-scope)
 and [license](../../LICENSE).
+
+## Upgrading an existing 3.1.1 recipe to 3.1.2
+
+3.1.2 is a security patch. Before you start it on data from 3.1.1:
+
+- **Everyone signs in again once.** Sessions issued by 3.1.1 end with the upgrade.
+- **Rules that 3.1.1 switched off stay off until you save them again.** Check rules under `public/` first:
+  while such a rule is off, the built-in `public/#` rule decides for that area.
+- **Devices must be allowed to publish to the topic of their Last Will.** A device whose Will topic its role
+  may not publish to is refused at every connection after the upgrade, with an answer that looks like a wrong
+  password (MQTT 3.1.1 return code 5, MQTT 5 `0x87`).
+- **Accounts need the role for what they change.** Changing topic rules needs `policy_admin`, operating queues
+  `operator` or `queue_admin` (purging a queue or changing its configuration `queue_admin`), and an Edge Sync
+  node's account `replication_admin` with a token issued after that grant.
+- **Repeated failed MQTT connections are bounded.** After 20 refused attempts for one account from one address
+  within 15 minutes, that account is refused from that address until the window ends. New WebSocket connections
+  through this recipe's proxy are limited per client address; beyond the limit the proxy answers `429`. Behind
+  Docker Desktop or rootless Docker, published ports often reach the proxy from one internal address, so that
+  `/mqtt` limit is then a single shared bucket for every browser on the host rather than per client.
+- **Rolling back to 3.1.1** needs the 3.1.1 recipe files: 3.1.1 does not know `security.trusted_proxies` and
+  refuses to start with it in `config.yaml`.
+
+The release notes of 3.1.2 list every change.
 
 ## Operate the local recipe
 

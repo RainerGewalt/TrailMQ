@@ -7,7 +7,7 @@
 #   TRAILMQ_BACKEND_IMAGE, TRAILMQ_FRONTEND_IMAGE, TRAILMQ_NGINX_IMAGE
 #   TRAILMQ_HTTP_PORT, TRAILMQ_MQTT_TLS_PORT
 #
-# The defaults below name 3.1.1, which is published on Docker Hub and GHCR and
+# The defaults below name 3.1.2, which is published on Docker Hub and GHCR and
 # signed. A default must never name a tag that does not exist remotely — that gives
 # a first-time user a pull failure instead of a product — so these move only in step
 # with publication, which is what happened here.
@@ -15,13 +15,25 @@
 networks:
   trailmq-net:
     driver: bridge
+    # A fixed subnet, so that the reverse proxy below has a fixed address that
+    # config.yaml can declare as trusted (security.trusted_proxies, since 3.1.2).
+    # If Docker reports "Pool overlaps with other one on this address space",
+    # another network already uses this range: change the subnet here, the
+    # proxy's ipv4_address below and trusted_proxies in config.yaml together.
+    ipam:
+      config:
+        # The proxy is pinned at 172.30.200.10, in the lower half of the subnet.
+        # ip_range keeps Docker's dynamic allocation to the upper half, so no other
+        # container can be given .10 and collide with the pinned proxy address.
+        - subnet: 172.30.200.0/24
+          ip_range: 172.30.200.128/25
 
 services:
   # ------------------------------------------------------------
   # TrailMQ Backend
   # ------------------------------------------------------------
   backend:
-    image: ${TRAILMQ_BACKEND_IMAGE:-rainergewalt/trailmq-backend:3.1.1}
+    image: ${TRAILMQ_BACKEND_IMAGE:-rainergewalt/trailmq-backend:3.1.2}
     container_name: trailmq-backend
     restart: unless-stopped
     ports:
@@ -68,7 +80,7 @@ services:
   # TrailMQ Frontend
   # ------------------------------------------------------------
   frontend:
-    image: ${TRAILMQ_FRONTEND_IMAGE:-rainergewalt/trailmq-frontend:3.1.1}
+    image: ${TRAILMQ_FRONTEND_IMAGE:-rainergewalt/trailmq-frontend:3.1.2}
     container_name: trailmq-frontend
     restart: unless-stopped
     expose:
@@ -96,7 +108,7 @@ services:
     # port you reach it on is unchanged — only the container side moved.
     # Pinned by digest so the proxy cannot change under a rebuild. The digest is a
     # multi-arch index (amd64, arm64, armv6/v7, 386, ppc64le, riscv64, s390x).
-    image: ${TRAILMQ_NGINX_IMAGE:-nginxinc/nginx-unprivileged:1.27-alpine@sha256:65e3e85dbaed8ba248841d9d58a899b6197106c23cb0ff1a132b7bfe0547e4c0}
+    image: ${TRAILMQ_NGINX_IMAGE:-nginxinc/nginx-unprivileged:1.30-alpine@sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03}
     container_name: trailmq-reverse-proxy
     restart: unless-stopped
     ports:
@@ -107,7 +119,10 @@ services:
       - backend
       - frontend
     networks:
-      - trailmq-net
+      trailmq-net:
+        # Declared in config.yaml as the one trusted proxy. Only this address may
+        # tell the backend a client's address through X-Forwarded-For.
+        ipv4_address: 172.30.200.10
     # nginx.conf keeps the pid file and every proxy temp path under /tmp and logs to
     # stdout/stderr, so nothing outside /tmp needs to be writable.
     read_only: true
@@ -118,7 +133,10 @@ services:
     cap_drop:
       - ALL
     healthcheck:
-      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:8080/health"]
+      # 127.0.0.1, not localhost: busybox wget resolves localhost to ::1 first, and
+      # nginx.conf listens on IPv4 only, so a localhost probe is refused and the
+      # proxy reported unhealthy while it served every request.
+      test: ["CMD", "wget", "--quiet", "--tries=1", "--spider", "http://127.0.0.1:8080/health"]
       interval: 30s
       timeout: 10s
       retries: 3
