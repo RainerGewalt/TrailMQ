@@ -2,7 +2,7 @@
 ;
 ; Compiled in CI, never by hand:
 ;
-;   ISCC /DAppVersion=3.2.0 /DPayloadDir=..\..\dist\TrailMQ-3.2.0-windows-x64 trailmq.iss
+;   ISCC /DAppVersion=<version> /DPayloadDir=..\..\dist\TrailMQ-<version>-windows-x64 trailmq.iss
 ;
 ; Both defines are required and neither has a default. A version typed into
 ; this file would be one more place a release can drift from release.yaml, and
