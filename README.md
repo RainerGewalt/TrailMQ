@@ -291,9 +291,8 @@ personal learning, local demos and non-production technical evaluation.
 Production, commercial, managed-hosting, redistribution and customer-facing use
 require a separate agreement.
 
-How developers may use TrailMQ beyond evaluation is an open question, and
-answering it is part of the work after 3.2. Nothing in this repository
-extends the licence until it changes. If you would use TrailMQ in a project
+How developers may use TrailMQ beyond evaluation is an open question. Nothing
+in this repository extends the licence. If you would use TrailMQ in a project
 of your own, say what you would build and what stops you today, in an
 [evaluation report](https://github.com/RainerGewalt/TrailMQ/issues/new?template=evaluation-report.yml).
 Those answers shape that decision; they do not change your rights.
