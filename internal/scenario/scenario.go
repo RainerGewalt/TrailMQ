@@ -51,7 +51,8 @@ const (
 // which appears in the decision record. That is what lets a scenario speak in
 // plant vocabulary — "line07-hmi" — while remaining exactly reproducible: the
 // identity behind it is a real evaluation user, and the scenario never invents
-// one that does not exist.
+// one that does not exist. Each execution appends its own short id to the
+// name, so its record can be told apart from every earlier showing.
 type Actor struct {
 	Key         string `json:"key"`
 	Client      string `json:"client"`

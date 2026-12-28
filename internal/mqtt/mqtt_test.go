@@ -121,10 +121,10 @@ func TestConnectReportsRefusedIdentity(t *testing.T) {
 	}
 }
 
-// TrailMQ withholds the acknowledgement for a publish its policy denies. That
-// is the signal the deny probe reads, so it must surface as ErrRefused rather
-// than as a generic timeout.
-func TestPublishWithoutAcknowledgementIsRefused(t *testing.T) {
+// TrailMQ closes the connection on a publish its policy denies, and so does a
+// network fault. The client reports exactly what it saw — sent, not
+// acknowledged, connection ended — and never a refusal.
+func TestPublishCutOffIsUnacknowledgedNotRefused(t *testing.T) {
 	broker := startBroker(t, brokerBehaviour{connack: 0, ackPublish: false, closeOnPublish: true})
 
 	client, err := Connect(context.Background(), broker.options("prober"))
@@ -134,8 +134,33 @@ func TestPublishWithoutAcknowledgementIsRefused(t *testing.T) {
 	defer client.Close()
 
 	err = client.Publish(context.Background(), "restricted/ops/config", []byte("nope"), 1)
-	if !errors.Is(err, ErrRefused) && !errors.Is(err, ErrClosed) {
-		t.Errorf("Publish gave %v, want ErrRefused or ErrClosed", err)
+	if !errors.Is(err, ErrUnacknowledged) || !errors.Is(err, ErrClosed) {
+		t.Errorf("Publish gave %v, want ErrUnacknowledged and ErrClosed", err)
+	}
+	if errors.Is(err, ErrNotSent) {
+		t.Errorf("Publish gave %v, but the publish was sent", err)
+	}
+}
+
+// A broker that keeps the connection and never answers is a different
+// observation from one that hangs up, and the wait for it is bounded.
+func TestPublishNeverAnsweredIsUnacknowledgedWithoutClose(t *testing.T) {
+	broker := startBroker(t, brokerBehaviour{connack: 0, ackPublish: false})
+
+	opts := broker.options("prober")
+	opts.AckTimeout = 200 * time.Millisecond
+	client, err := Connect(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer client.Close()
+
+	err = client.Publish(context.Background(), "restricted/ops/config", []byte("nope"), 1)
+	if !errors.Is(err, ErrUnacknowledged) {
+		t.Errorf("Publish gave %v, want ErrUnacknowledged", err)
+	}
+	if errors.Is(err, ErrClosed) {
+		t.Errorf("Publish gave %v, but the connection was still open", err)
 	}
 }
 

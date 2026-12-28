@@ -146,9 +146,16 @@ func presentScenario(
 			out.OK("%s", outcome.Step.Headline)
 		} else {
 			failed = true
-			out.Fail("%s did not happen", outcome.Step.Headline)
+			// Not "did not happen": a step also fails when what happened
+			// could not be determined, and the lines below say which.
+			out.Fail("Not shown in this run: %s", outcome.Step.Headline)
 			if outcome.Result.Detail != "" {
 				out.Detail(outcome.Result.Detail)
+			}
+			// What was observed is shown with a failure at every disclosure
+			// level: it is the only account of what happened instead.
+			for _, note := range outcome.Result.Notes {
+				out.Detail(note)
 			}
 			continue
 		}

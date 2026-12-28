@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"time"
 
 	"github.com/RainerGewalt/TrailMQ/internal/mqtt"
@@ -21,7 +22,6 @@ func (e *Environment) connect(ctx context.Context, id Identity) (*mqtt.Client, e
 		// The demo certificate is issued for localhost among other names, and
 		// the address may carry a non-default port.
 		ServerName: "localhost",
-		Timeout:    15 * time.Second,
 	})
 }
 
@@ -95,8 +95,8 @@ func (e *Environment) PublishAndObserve(ctx context.Context, spec DeliverySpec) 
 	defer publisher.Close()
 
 	if err := publisher.Publish(ctx, spec.Topic, spec.Payload, 1); err != nil {
-		if errors.Is(err, mqtt.ErrRefused) {
-			return fail(key, title, "the broker refused a publish that should have been allowed: "+
+		if errors.Is(err, mqtt.ErrUnacknowledged) {
+			return fail(key, title, "the broker did not acknowledge a publish that should have been allowed: "+
 				spec.Publisher.Username+" → "+spec.Topic)
 		}
 		return fail(key, title, "publishing failed: "+firstLine(err.Error()))
@@ -123,42 +123,112 @@ func (e *Environment) PublishAndObserve(ctx context.Context, spec DeliverySpec) 
 }
 
 // DenialSpec describes a publish the access policy is expected to refuse.
+//
+// Publisher.ClientID has to be unique to the run and used for nothing else:
+// it is the only thing that ties the broker's decision record to this attempt
+// rather than to an earlier run or another client of the same user.
 type DenialSpec struct {
 	Publisher Identity
 	Topic     string
 	Payload   []byte
 }
 
-// ExpectPublishDenied proves the broker enforces a refusal.
+// What a client observed of its own publish.
 //
-// The success case here is the broker *not* accepting: TrailMQ withholds the
-// acknowledgement for a publish its policy denies, and may close the
-// connection instead. Either outcome is enforcement. What must not happen is a
-// clean acknowledgement, which would mean the message was accepted.
-func (e *Environment) ExpectPublishDenied(ctx context.Context, spec DenialSpec) Result {
-	const key, title = "deny", "Unauthorized publish was blocked"
+// These are the values of the result file's deny_client key. The shell proof
+// has the same three and a fourth, "stopped", for a client that left no
+// trace; see DenialResults.
+const (
+	// ClientAcknowledged: the broker sent a PUBACK.
+	ClientAcknowledged = "acknowledged"
+	// ClientUnacknowledged: the PUBLISH was sent and no PUBACK came back.
+	ClientUnacknowledged = "unacknowledged"
+	// ClientNotSent: the PUBLISH never left — the client could not connect,
+	// was not let in, or could not write.
+	ClientNotSent = "not_sent"
+)
 
-	client, err := e.connect(ctx, spec.Publisher)
+// Attempt is one publish and what its client observed.
+type Attempt struct {
+	Spec DenialSpec
+	// NotBefore is the backend's time just before the attempt. A decision
+	// record dated earlier cannot be this attempt's.
+	NotBefore time.Time
+	// Client is one of the Client… constants.
+	Client string
+	// Observed says the same in words, including the client's own error.
+	Observed string
+}
+
+// AttemptPublish sends a QoS 1 publish and reports what the client saw.
+//
+// It draws no conclusion. MQTT 3.1.1 has no negative acknowledgement: TrailMQ
+// answers a publish its policy denies by closing the connection, and a network
+// fault does the same. A client that could not even connect has seen less
+// still. Whether the broker refused the publish is established separately, by
+// LookUpDecision, from the broker's own record.
+func (e *Environment) AttemptPublish(ctx context.Context, spec DenialSpec) Attempt {
+	attempt := Attempt{Spec: spec, NotBefore: e.backendTime(ctx)}
+
+	// One limit for the whole attempt, from connecting to the acknowledgement.
+	limit := e.clientTimeout()
+	ctx, cancel := context.WithTimeout(ctx, limit)
+	defer cancel()
+
+	client, err := mqtt.Connect(ctx, mqtt.Options{
+		Address:    e.Endpoints.MQTTOverTLS(),
+		ClientID:   spec.Publisher.ClientID,
+		Username:   spec.Publisher.Username,
+		Password:   spec.Publisher.Password,
+		CACert:     e.caCert,
+		ServerName: "localhost",
+		Timeout:    limit,
+		AckTimeout: limit,
+	})
 	if err != nil {
-		if errors.Is(err, mqtt.ErrNotAuthorized) {
-			// Refused at the door rather than at the topic. Still a denial,
-			// but a different one, and saying so keeps the report honest.
-			return pass(key, title).withFact("denied_at", "connect")
-		}
-		return fail(key, title, "could not connect to attempt the publish: "+firstLine(err.Error()))
+		attempt.Client = ClientNotSent
+		attempt.Observed = "the publish was never sent: " + firstLine(err.Error())
+		return attempt
 	}
 	defer client.Close()
 
 	err = client.Publish(ctx, spec.Topic, spec.Payload, 1)
 	switch {
 	case err == nil:
-		return fail(key, title,
-			spec.Topic+" accepted a publish from "+spec.Publisher.Username)
-	case errors.Is(err, mqtt.ErrRefused), errors.Is(err, mqtt.ErrClosed):
-		return pass(key, title).withFact("denied_at", "publish")
+		attempt.Client = ClientAcknowledged
+		attempt.Observed = "the broker acknowledged the publish"
+	case errors.Is(err, mqtt.ErrUnacknowledged) && errors.Is(err, mqtt.ErrClosed):
+		attempt.Client = ClientUnacknowledged
+		attempt.Observed = "no acknowledgement; the connection ended after the PUBLISH was sent"
+	case errors.Is(err, mqtt.ErrUnacknowledged):
+		attempt.Client = ClientUnacknowledged
+		attempt.Observed = fmt.Sprintf("the PUBLISH was sent and no acknowledgement had arrived when the client was stopped after %ds",
+			int(limit/time.Second))
 	default:
-		return fail(key, title, "the publish failed for an unrelated reason: "+firstLine(err.Error()))
+		attempt.Client = ClientNotSent
+		attempt.Observed = "the publish was never sent: " + firstLine(err.Error())
 	}
+	return attempt
+}
+
+// backendTime reads the stack's clock from the Date header of its readiness
+// endpoint, falling back to this machine's.
+//
+// The decision record is stamped inside the stack. Under Docker Desktop that
+// clock belongs to a virtual machine and can drift from the host's, so a
+// comparison against the local clock could reject a genuine record or admit a
+// stale one.
+func (e *Environment) backendTime(ctx context.Context) time.Time {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.Endpoints.Ready(), nil)
+	if err == nil {
+		if resp, err := httpClient().Do(req); err == nil {
+			resp.Body.Close()
+			if at, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
+				return at.UTC()
+			}
+		}
+	}
+	return time.Now().UTC().Truncate(time.Second)
 }
 
 // Payload builds a payload that is unique to this run, so an observation
