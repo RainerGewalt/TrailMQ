@@ -44,6 +44,44 @@ re-break the distribution one regression at a time and confirm each is caught:
 .github/scripts/negative-controls.sh
 ```
 
+If your change touches the decision proof (`scripts/verify.sh`,
+`scripts/try.sh`, `scripts/decision-records.awk` or `internal/verification`),
+run its controls. They stage one situation at a time — a broker that refuses, a
+client that cannot connect, a denial left behind by someone else — and hold the
+proof's answer to the table in `.github/scripts/proof-cases.tsv`:
+
+```bash
+.github/scripts/proof-controls.sh
+go test ./cmd/trailmq/ ./internal/verification/
+```
+
+The first is the shell proof, the second the launcher's; both read the same
+table and are expected to agree. A new way for the proof to be wrong belongs in
+that table first. Neither needs Docker: the stack is replaced by stand-ins. The
+shell controls take about five minutes.
+
+Beside the table, both sides check three more things: that two runs share no
+client id and the second is not judged on the first's record; that for every
+pair of "what the client observed" and "what the broker recorded" the verdict
+sentence, the two printed statements and the result-file keys do not contradict
+each other; and that the two readers of the decision records — awk in the shell
+proof, Go in the launcher — give the crafted answers in
+`.github/scripts/proof-records/` the states listed in
+`.github/scripts/proof-records.tsv`. An answer that one reader could take for a
+refusal and the other not belongs in that list.
+
+The shell controls also stage what the table has no column for: a client that
+is killed or lost and leaves no trace, which must be reported as "not known"
+and not as "never sent"; an audit chain that does not validate; another
+client's message arriving in place of the proof's own; an API that accepts a
+request and never answers; and a run that is asked to end while a client is
+waiting, which must leave no client, container, process or file behind.
+
+What the denial check does not show: it attributes the broker's record to the
+run by a client id the proof chooses itself. The broker does not issue it, so a
+second party that knows the id and the user's password during a run can produce
+a record the check accepts.
+
 If Docker is not available to you, say so in the pull request — CI will run the
 gate either way.
 
