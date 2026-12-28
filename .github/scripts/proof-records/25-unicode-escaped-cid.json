@@ -1,0 +1,1 @@
+{"filter":{},"items":[{"timestamp":"2026-12-28T09:00:00.5Z","clientId":"\u0074railmq-verify-restricted-aaaaaaaaaaaa","topic":"mqtt/auth","action":"mqtt.publish.denied","reason":"r","user":"testuser","deniedAction":"publish","deniedTopic":"restricted/ops/config"}]}

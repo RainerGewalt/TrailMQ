@@ -1,0 +1,1 @@
+{"filter":{},"ITEMS":[{"TIMESTAMP":"2026-12-28T09:00:00.5Z","CLIENTID":"trailmq-verify-restricted-aaaaaaaaaaaa","TOPIC":"mqtt/auth","ACTION":"mqtt.publish.denied","REASON":"r","USER":"testuser","DENIEDACTION":"publish","DENIEDTOPIC":"restricted/ops/config"}]}

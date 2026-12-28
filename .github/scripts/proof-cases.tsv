@@ -1,0 +1,72 @@
+# TrailMQ — what the decision proof must answer, case by case.
+#
+# One table for both implementations of the proof. .github/scripts/proof-controls.sh
+# stages each case for the shell proof (scripts/verify.sh), and
+# cmd/trailmq/proof_cases_test.go stages the same case for the launcher
+# (trailmq verify). Both read their expectations from here, so a case that
+# one of them answers differently shows up as a failed control or test.
+#
+# Columns, tab-separated:
+#   case           the staged situation; each harness knows how to build it
+#   exit           ok = every check passes and the exit status is 0;
+#                  failed = the run must not report success
+#   deny           result-file value of the check "unauthorized publish was blocked"
+#   deny_recorded  result-file value of the check "denial recorded and attributed"
+#   deny_client    what the client observed
+#   deny_broker    what the broker's records say about this run's attempt
+#   says           text the output must contain
+#
+# Where deny_client reads "a/b", the shell proof must report a and the
+# launcher b. The two observe differently in exactly one situation: a client
+# that is stopped at the time limit. mosquitto_pub loses its trace when it is
+# stopped, so the shell proof cannot say whether the PUBLISH was sent
+# ("stopped"); the launcher's own client knows ("unacknowledged" if it was,
+# "not_sent" if it was not).
+#
+# The first rows are the positive controls: a proof that fails a healthy stack
+# is as wrong as one that passes a broken one. healthy-run-repeated was seen
+# failing on a real 3.1.2 stack: every run after the first reported 6/7. The
+# rows marked [seen] were reproduced on a real 3.1.2 stack as well.
+#
+# --- a correct stack must pass ---
+healthy	ok	pass	pass	unacknowledged	denied	Broker decided:  denied
+healthy-among-other-denials	ok	pass	pass	unacknowledged	denied	Broker decided:  denied
+healthy-run-repeated	ok	pass	pass	unacknowledged	denied	Broker decided:  denied
+healthy-without-announcement	ok	pass	pass	unacknowledged	denied	Broker decided:  denied
+record-arrives-late	ok	pass	pass	unacknowledged	denied	Broker decided:  denied
+api-busy-briefly	ok	pass	pass	unacknowledged	denied	Broker decided:  denied
+sign-in-busy-briefly	ok	pass	pass	unacknowledged	denied	Broker decided:  denied
+# [seen] the broker refused and recorded, and the client was left without an answer until the limit
+refused-then-silence	ok	pass	pass	stopped/unacknowledged	denied	Broker decided:  denied
+# --- [seen] the publish never reached the broker, and somebody else's denial was at hand ---
+unreachable	failed	fail	fail	not_sent	none	A client that cannot complete is not a refusal
+unreachable-after-earlier-run	failed	fail	fail	not_sent	none	A client that cannot complete is not a refusal
+tls-error-after-earlier-run	failed	fail	fail	not_sent	none	A client that cannot complete is not a refusal
+unreachable-after-other-user	failed	fail	fail	not_sent	none	denials from earlier runs, other users or other topics are not counted
+unreachable-after-subtopic	failed	fail	fail	not_sent	none	denials from earlier runs, other users or other topics are not counted
+unreachable-after-subscribe	failed	fail	fail	not_sent	none	denials from earlier runs, other users or other topics are not counted
+# [seen] the connection was accepted and never answered
+timeout-after-earlier-run	failed	fail	fail	stopped/not_sent	none	denials from earlier runs, other users or other topics are not counted
+# --- [seen] the publish was sent and lost before the broker decided ---
+dropped-after-earlier-run	failed	fail	fail	unacknowledged	none	An unacknowledged publish alone does not show a refusal
+sent-then-silence	failed	fail	fail	stopped/unacknowledged	none	Not determined
+# the records API hands over everybody's records, whatever client id was asked for
+dropped-and-server-ignores-filter	failed	fail	fail	unacknowledged	none	An unacknowledged publish alone does not show a refusal
+# --- other outcomes that are not this run's refusal ---
+bad-credentials	failed	fail	fail	not_sent	none	A client that cannot complete is not a refusal
+accepted	failed	fail	fail	acknowledged	accepted	it was accepted, not refused
+accepted-record-arrives-late	failed	fail	fail	acknowledged	accepted	Broker decided:  accepted
+# [seen] the broker accepted the publish and its acknowledgement was lost
+accepted-acknowledgement-lost	failed	fail	fail	unacknowledged	accepted	it was accepted, not refused
+refused-twice	failed	fail	fail	unacknowledged	several	exactly one was expected
+refused-other-topic	failed	fail	fail	unacknowledged	contradicted	does not match the attempt
+refused-other-user	failed	fail	fail	unacknowledged	contradicted	does not match the attempt
+refused-subscribe-under-run-id	failed	fail	fail	unacknowledged	contradicted	does not match the attempt
+record-predates-attempt	failed	fail	fail	unacknowledged	contradicted	before this attempt started
+# a refusal is on record under this run's client id, and the client never sent the publish
+never-sent-but-recorded	failed	fail	fail	not_sent	denied	the two contradict each other
+# --- the records cannot be read ---
+api-refuses-lookup	failed	fail	fail	unacknowledged	unreadable	The API did not answer the lookup
+api-answers-garbage	failed	fail	fail	unacknowledged	unreadable	The answer carried no list of records
+sign-in-fails	failed	fail	fail	unacknowledged	unreadable	The API sign-in failed, so the decision records could not be read
+sign-in-stays-busy	failed	fail	fail	unacknowledged	unreadable	429
