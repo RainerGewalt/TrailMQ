@@ -298,6 +298,7 @@ PROOF_PATH="${BIN}:${PATH}"
 LIMIT_CLIENT=2
 LIMIT_RECORD=4
 HANG=6
+MQTT_PORT=""
 
 # proof_command <verify|try> — becomes the script, with its output in ${OUT}
 # and its result file in ${RESULT}.
@@ -313,6 +314,7 @@ proof_command() {
     STUB_ALLOWED="${STUB_ALLOWED}" STUB_REASON="${STUB_REASON}" STUB_CHAIN="${STUB_CHAIN}" \
     STUB_HANG="${HANG}" \
     TRAILMQ_VERIFY_CLIENT_TIMEOUT="${LIMIT_CLIENT}" TRAILMQ_VERIFY_RECORD_WAIT="${LIMIT_RECORD}" \
+    ${MQTT_PORT:+TRAILMQ_MQTT_TLS_PORT="${MQTT_PORT}"} \
     bash "${RUN_TREE}/scripts/${script}" "$@" >"${OUT}" 2>&1
 }
 
@@ -1179,6 +1181,35 @@ queue interrupted restricted docker verify
 queue interrupted creating docker verify
 queue interrupted restricted local verify
 queue interrupted restricted docker try
+report
+
+# ---------------------------------------------------------------------------
+printf "\n%sA local client uses the port the stack publishes%s\n" "${C_BOLD}" "${C_RESET}"
+# ---------------------------------------------------------------------------
+# .env.example and docs/troubleshooting.md offer TRAILMQ_MQTT_TLS_PORT for a
+# machine whose 8883 is taken. Seen on a real stack that was healthy on 18883:
+# the proof connected its local clients to 8883 regardless and failed. A
+# dockerized client is on the stack's own network and stays on 8883.
+published_port() { # published_port <local|docker> <the port its clients must use>
+  local mode="$1" want="$2" status used
+
+  [ "${mode}" = "docker" ] && PROOF_PATH="${DOCKER_ONLY_PATH}"
+  fresh_state "port-${mode}"
+  stage healthy
+  MQTT_PORT=18883
+  run_proof verify
+  status=$?
+  used="$(sort -u "${STATE}/ports" 2>/dev/null | tr '\n' ' ')"
+  if [ "${status}" -ne 0 ]; then
+    bad "published port 18883, ${mode} client: the proof failed a correct stack" "exit ${status}"
+  elif [ "${used}" != "${want} " ]; then
+    bad "published port 18883, ${mode} client: connected to port ${used}instead of ${want}"
+  else
+    ok "published port 18883, ${mode} client: every client connected to port ${want}"
+  fi
+}
+queue published_port local 18883
+queue published_port docker 8883
 report
 
 # ---------------------------------------------------------------------------

@@ -268,6 +268,10 @@ if ! command -v mosquitto_pub >/dev/null 2>&1 || ! command -v mosquitto_sub >/de
 fi
 
 mqtt_host() { $use_docker_client && printf 'backend' || printf 'localhost'; }
+# A local client reaches the listener on the port the stack publishes, which
+# TRAILMQ_MQTT_TLS_PORT can move. A dockerized client is on the stack's own
+# network, where the listener is on 8883 whatever is published.
+mqtt_port() { $use_docker_client && printf '8883' || printf '%s' "${TRAILMQ_MQTT_TLS_PORT}"; }
 mqtt_ca() { $use_docker_client && printf '/verify-certs/ca_cert.pem' || printf '%s' "${ca_file}"; }
 
 # client_id_of <args…> — the value given with -i. Every client of the proof
@@ -420,22 +424,22 @@ run_client() {
 # The probe ends by itself after 8 seconds; the limit around it is for a
 # listener that takes the connection and then says nothing.
 probe_limit=$((client_limit + 8))
-run_client "${probe_limit}" "${probe_out}" sub -h "$(mqtt_host)" -p 8883 --cafile "$(mqtt_ca)" \
+run_client "${probe_limit}" "${probe_out}" sub -h "$(mqtt_host)" -p "$(mqtt_port)" --cafile "$(mqtt_ca)" \
   -u testadmin -P "${ADMIN_PW}" -i "${probe_id}" \
   -t 'trailmq/#' -C 1 -W 8 -d
 probe_status=$?
 
 if $client_timed_out; then
   record_fail tls_listener "MQTT TLS listener accepts authenticated clients" \
-    "The probe's client had not finished after ${probe_limit}s on port 8883 and was stopped"
+    "The probe's client had not finished after ${probe_limit}s on port $(mqtt_port) and was stopped"
 elif grep -E 'Subscribed \(mid: [0-9]+\): (128|135)' "${probe_out}" >/dev/null; then
   record_fail tls_listener "MQTT TLS listener accepts authenticated clients" \
-    "Connected on port 8883, but the broker refused the subscription to trailmq/#"
+    "Connected on port $(mqtt_port), but the broker refused the subscription to trailmq/#"
 elif [ "${probe_status}" -eq 0 ] || grep -F 'received SUBACK' "${probe_out}" >/dev/null; then
   record_pass tls_listener "MQTT TLS listener accepts authenticated clients"
 else
   record_fail tls_listener "MQTT TLS listener accepts authenticated clients" \
-    "TLS connect or authentication failed on port 8883"
+    "TLS connect or authentication failed on port $(mqtt_port)"
 fi
 
 # ------------------------------------------------------------------
@@ -445,7 +449,7 @@ fi
 # Stopping at the first message on 'public/#' would let another client's
 # publish — a second run, or the evaluator's own — end the wait early and
 # report this run's message as lost.
-(mq_exec sub -h "$(mqtt_host)" -p 8883 --cafile "$(mqtt_ca)" \
+(mq_exec sub -h "$(mqtt_host)" -p "$(mqtt_port)" --cafile "$(mqtt_ca)" \
   -u testadmin -P "${ADMIN_PW}" \
   -i "${sub_id}" \
   -t 'public/#' -T 'trailmq/#' -W 15 -v >"${sub_out}" 2>/dev/null) &
@@ -453,7 +457,7 @@ sub_pid=$!
 sleep 2
 
 payload="{\"value\":21.4,\"unit\":\"degC\",\"verify\":\"${run_id}\"}"
-run_client "${client_limit}" "${allow_out}" pub -h "$(mqtt_host)" -p 8883 --cafile "$(mqtt_ca)" \
+run_client "${client_limit}" "${allow_out}" pub -h "$(mqtt_host)" -p "$(mqtt_port)" --cafile "$(mqtt_ca)" \
   -u testuser -P "${USER_PW}" \
   -i "${sensor_id}" \
   -t 'public/demo/temperature' -q 1 -m "${payload}" || true
@@ -578,7 +582,7 @@ esac
 # The protocol version is stated rather than left to the client's default,
 # because the observation depends on it: over MQTT 5 the same refusal arrives
 # as a PUBACK carrying a reason code, and mosquitto_pub exits 0 on it.
-run_client "${client_limit}" "${attempt_out}" pub -h "$(mqtt_host)" -p 8883 --cafile "$(mqtt_ca)" \
+run_client "${client_limit}" "${attempt_out}" pub -h "$(mqtt_host)" -p "$(mqtt_port)" --cafile "$(mqtt_ca)" \
   -u "${denied_user}" -P "${USER_PW}" \
   -i "${denied_client_id}" -V mqttv311 \
   -t "${denied_topic}" -q 1 -m 'should-not-arrive' -d

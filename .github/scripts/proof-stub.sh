@@ -16,6 +16,7 @@
 #   ${STUB_STATE}/announced client ids the broker has already announced
 #                           itself to
 #   ${STUB_STATE}/clients   every client id a client connected with
+#   ${STUB_STATE}/ports     the port each client connected to
 #   ${STUB_STATE}/container-<name>
 #                           a dockerized client that is running, or — with
 #                           "created" in the file — a container that was
@@ -142,6 +143,8 @@ stub_mosquitto_pub() {
   payload="$(option -m "$@")"
   has_flag -d "$@" && debug=true
   printf '%s\n' "${client}" >>"${STUB_STATE}/clients"
+  option -p "$@" >>"${STUB_STATE}/ports"
+  echo >>"${STUB_STATE}/ports"
 
   # The trace is buffered, as the real client's is: it is written out when the
   # client ends by itself, and lost when the client is stopped.
@@ -311,6 +314,8 @@ stub_mosquitto_sub() {
   has_flag -d "$@" && debug=true
   has_flag -v "$@" && verbose=true
   printf '%s\n' "${client}" >>"${STUB_STATE}/clients"
+  option -p "$@" >>"${STUB_STATE}/ports"
+  echo >>"${STUB_STATE}/ports"
 
   if $debug; then
     printf 'Client %s sending CONNECT\n' "${client}"
