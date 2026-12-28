@@ -307,10 +307,12 @@ mq_exec() {
 # `docker run` is not enough there: it passes the signal on, the client is the
 # container's first process, and such a process is not ended by a signal it
 # has no handler for. `docker run` then keeps waiting for a client that keeps
-# running. Removing the container ends both.
+# running. Removing the container ends both. The image declares volumes: they
+# go with the container that `docker run --rm` removes itself, and here only
+# with -v.
 stop_client_container() {
   if $use_docker_client && [ $# -gt 0 ]; then
-    docker rm -f "$@" >/dev/null 2>&1
+    docker rm -f -v "$@" >/dev/null 2>&1
   fi
   return 0
 }
@@ -345,8 +347,10 @@ sub_pid=""
 client_pid=""
 watchdog_pid=""
 
-# Whatever ends the run, nothing of it stays behind: no client, no container,
-# no process that would stop one later, no file.
+# Whatever ends the run, nothing of it stays behind: no client, no container
+# or volume, no process that would stop one later, no file. One exception is
+# known: a client that ends the moment it starts can leave the `sleep` of its
+# limit, which does nothing and ends by itself when the limit is over.
 cleanup() {
   local under_way=false
   if [ -n "${watchdog_pid}" ]; then

@@ -21,6 +21,10 @@
 #                           a dockerized client that is running, or — with
 #                           "created" in the file — a container that was
 #                           created and never started
+#   ${STUB_STATE}/volume-<name>
+#                           the anonymous volumes of that container: gone with
+#                           a container that ends by itself (--rm) or is
+#                           removed with -v, left behind by `rm -f` alone
 #   ${STUB_STATE}/removed-<name>
 #                           `docker rm -f <name>` was asked for
 #   ${STUB_STATE}/running-<pid>
@@ -285,7 +289,7 @@ stub_mosquitto_pub() {
       # The PUBLISH left the client, and the client was then ended by a
       # signal — a crash, or somebody's kill. Its trace goes with it.
       sent
-      [ -z "${STUB_CONTAINER}" ] || rm -f "${STUB_STATE}/container-${STUB_CONTAINER}"
+      [ -z "${STUB_CONTAINER}" ] || client_container_gone
       rm -f "${STUB_STATE}/running-$$"
       kill -KILL "$$"
       ;;
@@ -473,6 +477,13 @@ stub_backend_wget() {
   esac
 }
 
+# client_container_gone — the container of `docker run --rm` has ended. Its
+# volumes go with it, unless it was removed from outside.
+client_container_gone() {
+  [ -e "${STUB_STATE}/removed-${STUB_CONTAINER}" ] || rm -f "${STUB_STATE}/volume-${STUB_CONTAINER}"
+  rm -f "${STUB_STATE}/container-${STUB_CONTAINER}"
+}
+
 stub_docker() {
   case "${1:-}" in
     --version)
@@ -525,14 +536,15 @@ stub_docker() {
         # gone, created and never started.
         printf '%s\n' "${name}" >>"${STUB_STATE}/clients"
         sleep "${STUB_HANG:-8}" &
-        trap 'kill $! 2>/dev/null; (sleep 0.5; echo created >"${STUB_STATE}/container-${name}") >/dev/null 2>&1 & exit 143' TERM
+        trap 'kill $! 2>/dev/null; (sleep 0.5; : >"${STUB_STATE}/volume-${name}"; echo created >"${STUB_STATE}/container-${name}") >/dev/null 2>&1 & exit 143' TERM
         wait $!
         return 1
       fi
       STUB_CONTAINER="${name}"
+      : >"${STUB_STATE}/volume-${name}"
       : >"${STUB_STATE}/container-${name}"
       trap '' TERM
-      trap 'rm -f "${STUB_STATE}/container-${STUB_CONTAINER}"' EXIT
+      trap 'client_container_gone' EXIT
       case "${tool}" in
         mosquitto_pub) stub_mosquitto_pub "$@" ;;
         mosquitto_sub) stub_mosquitto_sub "$@" ;;
@@ -542,10 +554,15 @@ stub_docker() {
       return "${status}"
       ;;
     rm)
-      # `docker rm -f <name…>`
-      local name tick status=0
-      shift 2
+      # `docker rm -f [-v] <name…>`. With -f the real one says nothing about
+      # a container that is not there, and succeeds.
+      local name tick volumes=false
+      shift
       for name in "$@"; do
+        case "${name}" in
+          -v) volumes=true; continue ;;
+          -*) continue ;;
+        esac
         if grep -q created "${STUB_STATE}/container-${name}" 2>/dev/null; then
           rm -f "${STUB_STATE}/container-${name}"
         elif [ -e "${STUB_STATE}/container-${name}" ]; then
@@ -557,11 +574,11 @@ stub_docker() {
           done
           : "${tick}"
         else
-          echo "Error response from daemon: No such container: ${name}" >&2
-          status=1
+          continue
         fi
+        if $volumes; then rm -f "${STUB_STATE}/volume-${name}"; fi
       done
-      return "${status}"
+      return 0
       ;;
     *)
       echo "proof-stub: docker $* is not staged" >&2

@@ -355,7 +355,7 @@ ended_within() {
 # temporary files. Nothing, if the run cleared away after itself.
 left_behind() {
   {
-    find "${STATE}" -name 'container-*' -o -name 'running-*'
+    find "${STATE}" -name 'container-*' -o -name 'running-*' -o -name 'volume-*'
     find "${RUN_TMP}" -mindepth 1
   } 2>/dev/null | sed -e "s|^${WORK}/||" | tr '\n' ' '
 }
@@ -825,7 +825,7 @@ printf "\n%sA dockerized client is stopped at the limit, and leaves nothing%s\n"
 # engine: the proof waited on such a client well past its limit and left the
 # container running.
 dockerized_healthy() {
-  local status left
+  local status left volumes
 
   PROOF_PATH="${DOCKER_ONLY_PATH}"
   fresh_state "docker-healthy"
@@ -833,6 +833,7 @@ dockerized_healthy() {
   run_proof verify
   status=$?
   left="$(find "${STATE}" -name 'container-*' | wc -l | tr -d ' ')"
+  volumes="$(find "${STATE}" -name 'volume-*' | wc -l | tr -d ' ')"
   if [ "${status}" -ne 0 ]; then
     bad "dockerized client, healthy: the proof failed a correct stack" \
       "exit ${status}; $(grep -E -A1 '^\[FAIL\]' "${OUT}" | tr '\n' ' ' | cut -c1-200)"
@@ -840,13 +841,15 @@ dockerized_healthy() {
     bad "dockerized client, healthy: the control did not reach the dockerized client"
   elif [ "${left}" -ne 0 ]; then
     bad "dockerized client, healthy: ${left} client container(s) still running after the proof"
+  elif [ "${volumes}" -ne 0 ]; then
+    bad "dockerized client, healthy: ${volumes} client(s) left their volumes behind"
   else
-    ok "dockerized client, healthy: exit 0, no container left"
+    ok "dockerized client, healthy: exit 0, no container and no volume left"
   fi
 }
 
 dockerized_silent() {
-  local status started elapsed left
+  local status started elapsed left volumes
 
   PROOF_PATH="${DOCKER_ONLY_PATH}"
   fresh_state "docker-silent"
@@ -857,6 +860,7 @@ dockerized_silent() {
   status=$?
   elapsed=$((SECONDS - started))
   left="$(find "${STATE}" -name 'container-*' | wc -l | tr -d ' ')"
+  volumes="$(find "${STATE}" -name 'volume-*' | wc -l | tr -d ' ')"
   if [ "${status}" -eq 0 ]; then
     bad "dockerized client, never answered: the proof reported success"
   elif [ "${elapsed}" -gt 25 ]; then
@@ -864,10 +868,12 @@ dockerized_silent() {
       "the proof took ${elapsed}s"
   elif [ "${left}" -ne 0 ]; then
     bad "dockerized client, never answered: ${left} client container(s) still running after the proof"
+  elif [ "${volumes}" -ne 0 ]; then
+    bad "dockerized client, never answered: ${volumes} client(s) left their volumes behind"
   elif [ "$(value deny_client)" != "stopped" ]; then
     bad "dockerized client, never answered: deny_client is '$(value deny_client)', expected 'stopped'"
   else
-    ok "dockerized client, never answered: stopped after ${LIMIT_CLIENT}s (the proof took ${elapsed}s), no container left"
+    ok "dockerized client, never answered: stopped after ${LIMIT_CLIENT}s (the proof took ${elapsed}s), no container and no volume left"
   fi
 }
 DOCKER_ONLY_PATH="${BIN_DOCKER}:$(path_without_clients)"
