@@ -294,14 +294,19 @@ fi
 echo
 
 # Scope matters more than the checkmark here. This check validates the system
-# and action audit chain — logins, policy and topic-rule changes, access
-# decisions. Per-message payload evidence is a separate chain that this
-# release does not expose through the API, so it is not claimed.
+# and action audit chain: sign-ins, administrative changes, identity and role
+# changes, policy and topic-rule changes — the scope README.md gives under
+# "Trust and evidence scope". MQTT decision records, the refusal shown above
+# among them, are recorded and reviewed separately; the chain does not cover
+# them, so they are named as not covered. Per-message payload evidence is a
+# separate chain that this release does not expose through the API, so it is
+# not claimed.
 if passed audit_chain; then
   entries="$(result audit_chain_entries 2>/dev/null || true)"
   printf "${C_GREEN}✓${C_RESET} %s\n" "Evidence verified: system and action audit chain"
   printf "  ${C_DIM}%s${C_RESET}\n" "${entries:-?} entries hash-checked, chain intact"
-  printf "  ${C_DIM}%s${C_RESET}\n" "scope: access decisions, logins, policy and topic-rule changes"
+  printf "  ${C_DIM}%s${C_RESET}\n" "scope: sign-ins, administrative changes, identity and role changes, policy and topic-rule changes"
+  printf "  ${C_DIM}%s${C_RESET}\n" "not covered: MQTT decision records such as the refusal above — they are recorded and reviewed separately"
 elif checked audit_chain; then
   printf "${C_RED}✗${C_RESET} %s\n" "Audit chain did not validate"
 else
