@@ -84,10 +84,12 @@ source "${TRAILMQ_ROOT}/scripts/common.sh"
 # same two with the same defaults. A value that is not such a number is
 # ignored with a note on stderr.
 #
-#   TRAILMQ_VERIFY_CLIENT_TIMEOUT  how long the restricted publish may take,
-#                                  from connecting to its acknowledgement,
-#                                  before its client is stopped (default 20).
-#                                  It bounds that one client only.
+#   TRAILMQ_VERIFY_CLIENT_TIMEOUT  how long a publish may take, from
+#                                  connecting to its acknowledgement, before
+#                                  its client is stopped (default 20). It
+#                                  bounds the restricted publish and the
+#                                  allowed one; the listener probe is given
+#                                  this long on top of its own 8 seconds.
 #   TRAILMQ_VERIFY_RECORD_WAIT     for how long the broker's record of the
 #                                  restricted publish is looked up, a second
 #                                  apart, and for how long a sign-in the API
@@ -282,21 +284,8 @@ client_id_of() {
   return 1
 }
 
-mq() {
-  # mq <pub|sub> <args…>
-  local tool="mosquitto_$1"
-  shift
-  if $use_docker_client; then
-    docker run --rm --name "$(client_id_of "$@")" --network "${stack_net}" \
-      -v "${recipe_dir}/certs:/verify-certs:ro" \
-      eclipse-mosquitto:2 "${tool}" "$@"
-  else
-    "${tool}" "$@"
-  fi
-}
-
-# mq_exec <pub|sub> <args…> — the same client, replacing the calling subshell.
-# A local client started as '( mq_exec … ) &' is then one process, so stopping
+# mq_exec <pub|sub> <args…> — one client, replacing the calling subshell. A
+# local client started as '( mq_exec … ) &' is then one process, so stopping
 # it stops the client itself rather than a shell that leaves it running.
 mq_exec() {
   local tool="mosquitto_$1"
@@ -323,11 +312,13 @@ stop_client_container() {
 }
 
 # ------------------------------------------------------------------
-# This run's id
+# This run's client ids
 # ------------------------------------------------------------------
-# A value drawn for this run only. The restricted publish connects under a
-# client id that carries it, and the broker's decision record is looked up by
-# that id.
+# Every client id carries a value drawn for this run only. Two things rest on
+# that. A fixed id is taken over by whichever run connects last, so two runs at
+# once would disconnect each other. And the broker announces a session to a
+# client id once: a second run under the same id receives nothing on
+# 'trailmq/#', which is not a listener fault.
 run_id="$(od -An -N6 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')"
 case "${run_id}" in
   *[!0-9a-f]* | "") run_id="" ;;
@@ -336,12 +327,14 @@ if [ "${#run_id}" -ne 12 ]; then
   run_id="$(printf '%04x%04x%04x' "${RANDOM}" "${RANDOM}" "${RANDOM}")"
 fi
 
-probe_id="trailmq-verify-probe"
-sub_id="trailmq-verify-dashboard"
-sensor_id="trailmq-verify-sensor"
+probe_id="trailmq-verify-probe-${run_id}"
+sub_id="trailmq-verify-dashboard-${run_id}"
+sensor_id="trailmq-verify-sensor-${run_id}"
 denied_client_id="trailmq-verify-restricted-${run_id}"
 
 sub_out="$(mktemp)"
+probe_out="$(mktemp)"
+allow_out="$(mktemp)"
 attempt_out="$(mktemp)"
 api_err="$(mktemp)"
 sub_pid=""
@@ -370,7 +363,8 @@ cleanup() {
     sleep 1
     stop_client_container "${probe_id}" "${sub_id}" "${sensor_id}" "${denied_client_id}"
   fi
-  rm -f "${sub_out}" "${attempt_out}" "${api_err}" "${attempt_out}.timeout"
+  rm -f "${sub_out}" "${probe_out}" "${allow_out}" "${attempt_out}" "${api_err}" \
+    "${probe_out}.timeout" "${allow_out}.timeout" "${attempt_out}.timeout"
 }
 trap cleanup EXIT
 
@@ -417,9 +411,27 @@ run_client() {
 # ------------------------------------------------------------------
 # TLS listener
 # ------------------------------------------------------------------
-if mq sub -h "$(mqtt_host)" -p 8883 --cafile "$(mqtt_ca)" \
+# The claim is that the listener accepts an authenticated client, so the
+# evidence is the broker granting the subscription. A message arriving on
+# 'trailmq/#' ends the probe early and proves the same thing, but its absence
+# does not disprove it: whether the broker has something to say on that topic
+# is not a property of the listener.
+#
+# The probe ends by itself after 8 seconds; the limit around it is for a
+# listener that takes the connection and then says nothing.
+probe_limit=$((client_limit + 8))
+run_client "${probe_limit}" "${probe_out}" sub -h "$(mqtt_host)" -p 8883 --cafile "$(mqtt_ca)" \
   -u testadmin -P "${ADMIN_PW}" -i "${probe_id}" \
-  -t 'trailmq/#' -C 1 -W 8 >/dev/null 2>&1; then
+  -t 'trailmq/#' -C 1 -W 8 -d
+probe_status=$?
+
+if $client_timed_out; then
+  record_fail tls_listener "MQTT TLS listener accepts authenticated clients" \
+    "The probe's client had not finished after ${probe_limit}s on port 8883 and was stopped"
+elif grep -E 'Subscribed \(mid: [0-9]+\): (128|135)' "${probe_out}" >/dev/null; then
+  record_fail tls_listener "MQTT TLS listener accepts authenticated clients" \
+    "Connected on port 8883, but the broker refused the subscription to trailmq/#"
+elif [ "${probe_status}" -eq 0 ] || grep -F 'received SUBACK' "${probe_out}" >/dev/null; then
   record_pass tls_listener "MQTT TLS listener accepts authenticated clients"
 else
   record_fail tls_listener "MQTT TLS listener accepts authenticated clients" \
@@ -429,27 +441,47 @@ fi
 # ------------------------------------------------------------------
 # Authorized publish is delivered
 # ------------------------------------------------------------------
+# The subscriber stays connected until this run's own payload has arrived.
+# Stopping at the first message on 'public/#' would let another client's
+# publish — a second run, or the evaluator's own — end the wait early and
+# report this run's message as lost.
 (mq_exec sub -h "$(mqtt_host)" -p 8883 --cafile "$(mqtt_ca)" \
   -u testadmin -P "${ADMIN_PW}" \
   -i "${sub_id}" \
-  -t 'public/#' -T 'trailmq/#' -C 1 -W 15 -v >"${sub_out}" 2>/dev/null) &
+  -t 'public/#' -T 'trailmq/#' -W 15 -v >"${sub_out}" 2>/dev/null) &
 sub_pid=$!
 sleep 2
 
-payload="{\"value\":21.4,\"unit\":\"degC\",\"verify\":\"$(date +%H:%M:%S)\"}"
-mq pub -h "$(mqtt_host)" -p 8883 --cafile "$(mqtt_ca)" \
+payload="{\"value\":21.4,\"unit\":\"degC\",\"verify\":\"${run_id}\"}"
+run_client "${client_limit}" "${allow_out}" pub -h "$(mqtt_host)" -p 8883 --cafile "$(mqtt_ca)" \
   -u testuser -P "${USER_PW}" \
   -i "${sensor_id}" \
-  -t 'public/demo/temperature' -q 1 -m "${payload}" 2>/dev/null || true
+  -t 'public/demo/temperature' -q 1 -m "${payload}" || true
+allow_stopped=""
+if $client_timed_out; then
+  allow_stopped="; the publishing client had not finished after ${client_limit}s and was stopped"
+fi
 
+delivered=false
+for _ in $(seq 1 13); do
+  if grep -qF "${payload}" "${sub_out}"; then
+    delivered=true
+    break
+  fi
+  kill -0 "${sub_pid}" 2>/dev/null || break
+  sleep 1
+done
+grep -qF "${payload}" "${sub_out}" && delivered=true
+kill "${sub_pid}" 2>/dev/null
+stop_client_container "${sub_id}"
 wait "${sub_pid}" 2>/dev/null || true
 sub_pid=""
 
-if grep -qF "${payload}" "${sub_out}"; then
+if $delivered; then
   record_pass allow "Authorized publish reached the subscriber   ${C_DIM}public/demo/temperature${C_RESET}"
 else
   record_fail allow "Authorized publish reached the subscriber" \
-    "Nothing arrived on public/demo/temperature"
+    "Nothing arrived on public/demo/temperature${allow_stopped}"
 fi
 
 # ------------------------------------------------------------------
