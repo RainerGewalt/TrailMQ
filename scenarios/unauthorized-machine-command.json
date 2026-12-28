@@ -27,7 +27,7 @@
       "payload": "{\"setpoint\":78.5,\"unit\":\"degC\"}",
       "headline": "Machine command blocked",
       "explanation": "The connected operator panel is not permitted to write into the protected machine control namespace, so the command never reaches the machine.",
-      "technicalNote": "The publish is refused at the broker. TrailMQ does not acknowledge it, so the client learns the command did not take effect instead of assuming it did."
+      "technicalNote": "The publish is refused at the broker. TrailMQ does not acknowledge it and closes the connection. Over MQTT 3.1.1 the client sees no more than that: the reason is in the broker's decision record, not in an answer to the client."
     },
     {
       "id": "recorded-decision",
