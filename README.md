@@ -70,9 +70,17 @@ more than container health — four of its seven checks:
 ```text
 [PASS] Authorized publish reached the subscriber   public/demo/temperature
 [PASS] Unauthorized publish was blocked            restricted/ops/config
-[PASS] Denial recorded with user, role, action and topic
+[PASS] Denial recorded and attributed to this attempt
 [PASS] System/action audit chain intact
 ```
+
+The two denial checks pass together, and only when the broker's decision
+record carries the client id this run drew for its attempt and the client
+reported no acknowledgement. A publish that merely failed — a dropped
+connection, a timeout — has no such record and is reported as not proven. The
+client id is chosen by the proof, not issued by the broker; the
+[Quickstart](docs/quickstart.md#2-run-the-decision-proof) says what that leaves
+open.
 
 Then look for yourself: open **http://localhost/trailmq/**, sign in as
 `testadmin` (`./trailmq credentials` shows the generated password again), and
