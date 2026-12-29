@@ -31,6 +31,10 @@ func httpClient() *http.Client {
 
 // APIAuthentication proves the REST API issues a token for a valid identity,
 // and returns the token so later probes can use it.
+//
+// The API limits request rates per client address, and a second run or an
+// open Web UI can use the budget up for a moment. A sign-in turned away as
+// "too many requests" is tried again, once a second, for up to RecordWait.
 func (e *Environment) APIAuthentication(ctx context.Context, id Identity) (Result, string) {
 	const key, title = "api_auth", "REST API authentication issues a token"
 
@@ -42,22 +46,43 @@ func (e *Environment) APIAuthentication(ctx context.Context, id Identity) (Resul
 		return fail(key, title, err.Error()), ""
 	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		e.Endpoints.RestAPI()+"/auth", bytes.NewReader(body))
-	if err != nil {
-		return fail(key, title, err.Error()), ""
-	}
-	req.Header.Set("Content-Type", "application/json")
+	var (
+		payload []byte
+		status  int
+		line    string
+	)
+	tries := int(e.recordWait() / time.Second)
+	for try := 1; ; try++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+			e.Endpoints.RestAPI()+"/auth", bytes.NewReader(body))
+		if err != nil {
+			return fail(key, title, err.Error()), ""
+		}
+		req.Header.Set("Content-Type", "application/json")
 
-	resp, err := httpClient().Do(req)
-	if err != nil {
-		return fail(key, title, "the API did not answer: "+firstLine(err.Error())), ""
-	}
-	defer resp.Body.Close()
+		resp, err := httpClient().Do(req)
+		if err != nil {
+			return fail(key, title, "the API did not answer: "+firstLine(err.Error())), ""
+		}
+		payload, _ = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		resp.Body.Close()
+		status, line = resp.StatusCode, resp.Status
 
-	payload, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if resp.StatusCode != http.StatusOK {
-		return fail(key, title, fmt.Sprintf("sign-in as %s returned %s", id.Username, resp.Status)), ""
+		if status != http.StatusTooManyRequests {
+			break
+		}
+		if try >= tries {
+			return fail(key, title, fmt.Sprintf("sign-in as %s returned %s on each of %d tries, a second apart",
+				id.Username, line, try)), ""
+		}
+		select {
+		case <-ctx.Done():
+			return fail(key, title, fmt.Sprintf("sign-in as %s returned %s", id.Username, line)), ""
+		case <-time.After(time.Second):
+		}
+	}
+	if status != http.StatusOK {
+		return fail(key, title, fmt.Sprintf("sign-in as %s returned %s", id.Username, line)), ""
 	}
 
 	var answer struct {

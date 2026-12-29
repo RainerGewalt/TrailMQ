@@ -1,0 +1,1 @@
+{"items":[{"deniedTopic":"restricted/ops/config","deniedAction":"publish","user":"testuser","reason":"r","action":"mqtt.publish.denied","topic":"mqtt/auth","clientId":"trailmq-verify-restricted-aaaaaaaaaaaa","timestamp":"2026-12-28T09:00:00.5Z"}],"filter":{}}

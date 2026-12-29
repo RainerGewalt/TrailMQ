@@ -52,3 +52,10 @@ jobs:
 
       - name: Prove the gate rejects real regressions
         run: .github/scripts/negative-controls.sh
+
+      # The decision proof is what a first-time user runs, so it is held to
+      # its own controls: it must pass a correct stack and must not report a
+      # denial it cannot attribute. The stack is replaced by stand-ins —
+      # nothing is pulled or started here either.
+      - name: Prove the decision proof does not pass what it cannot attribute
+        run: .github/scripts/proof-controls.sh

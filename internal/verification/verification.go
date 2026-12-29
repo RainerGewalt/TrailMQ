@@ -2,8 +2,8 @@
 //
 // These are the checks that distinguish "the containers are up" from "the
 // product does what it claims": an authorized publish reaches a subscriber, an
-// unauthorized one is refused, the refusal exists as an attributable record,
-// and the audit chain still validates.
+// unauthorized one is refused, the refusal exists as a record attributed to
+// that very attempt, and the audit chain still validates.
 //
 // They are modelled as parameterised probes rather than as a script, because
 // two very different features need the same substrate. `trailmq verify`
@@ -24,6 +24,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/RainerGewalt/TrailMQ/internal/compose"
 	"github.com/RainerGewalt/TrailMQ/internal/endpoints"
@@ -51,6 +52,18 @@ type Environment struct {
 	// BackendContainer is resolved from Compose rather than assumed, so a
 	// stack started under a different project name is still readable.
 	BackendContainer string
+
+	// ClientTimeout bounds how long the restricted publish may take, from
+	// connecting to its acknowledgement. Zero means twenty seconds. It is the
+	// shell proof's TRAILMQ_VERIFY_CLIENT_TIMEOUT and, like it, bounds that
+	// one client; the others keep the MQTT package's own limits.
+	ClientTimeout time.Duration
+
+	// RecordWait bounds how long the broker's record of the restricted
+	// publish is waited for, and how long a sign-in the API turns away as
+	// "too many requests" is retried. Zero means ten seconds. It is the shell
+	// proof's TRAILMQ_VERIFY_RECORD_WAIT.
+	RecordWait time.Duration
 
 	caCert      []byte
 	credentials map[string]string
@@ -92,6 +105,26 @@ func Open(ctx context.Context, recipe layout.Recipe, points endpoints.Endpoints,
 	return env, nil
 }
 
+// The defaults of the two limits, in seconds. scripts/verify.sh has the same.
+const (
+	DefaultClientTimeout = 20
+	DefaultRecordWait    = 10
+)
+
+func (e *Environment) clientTimeout() time.Duration {
+	if e.ClientTimeout <= 0 {
+		return DefaultClientTimeout * time.Second
+	}
+	return e.ClientTimeout
+}
+
+func (e *Environment) recordWait() time.Duration {
+	if e.RecordWait <= 0 {
+		return DefaultRecordWait * time.Second
+	}
+	return e.RecordWait
+}
+
 // Identity returns a named evaluation identity with its generated password.
 func (e *Environment) Identity(username, clientID string) (Identity, error) {
 	password, ok := e.credentials[username]
@@ -121,6 +154,9 @@ type Result struct {
 	// Facts carries informational values that are reported but never asserted
 	// on — an audit chain's entry count moves with every sign-in.
 	Facts map[string]string
+	// Notes are lines a reader should see with the result whether it passed
+	// or not: what was observed, as opposed to what was concluded.
+	Notes []string
 }
 
 func (r Result) Passed() bool { return r.Status == Pass }

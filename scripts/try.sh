@@ -52,6 +52,17 @@ passed() {
   [ "$(result "$1" 2>/dev/null)" = "pass" ]
 }
 
+# True when a named check ran at all. The proof stops at the first failed
+# precondition, and a check that never ran has not failed: it has said nothing.
+checked() {
+  result "$1" >/dev/null 2>&1
+}
+
+not_checked() {
+  printf "${C_DIM}○${C_RESET} %s\n" "$1"
+  printf "  ${C_DIM}%s${C_RESET}\n" "not checked — the proof stopped before it got here"
+}
+
 cat <<EOF
 
 ${C_BOLD}TrailMQ${C_RESET} — an MQTT broker that decides, enforces and records
@@ -189,8 +200,26 @@ not. Waiting for the broker to be ready first — up to 30 seconds.${C_RESET}
 
 EOF
 
-"${TRAILMQ_ROOT}/scripts/verify.sh" --result-file "${RESULT_FILE}" >"${PROOF_LOG}" 2>&1
+# The proof runs beside this script, which waits for it: a request to end the
+# guided run then ends the proof as well, and the proof clears away its own
+# clients, instead of running on by itself.
+proof_pid=""
+end_proof() {
+  trap '' INT TERM
+  if [ -n "${proof_pid}" ]; then
+    kill "${proof_pid}" 2>/dev/null
+    wait "${proof_pid}" 2>/dev/null
+  fi
+  printf '\n%s\n' "Interrupted — the proof did not finish, and nothing is concluded from it." >&2
+  exit "$1"
+}
+trap 'end_proof 130' INT
+trap 'end_proof 143' TERM
+"${TRAILMQ_ROOT}/scripts/verify.sh" --result-file "${RESULT_FILE}" >"${PROOF_LOG}" 2>&1 &
+proof_pid=$!
+wait "${proof_pid}"
 proof_status=$?
+trap - INT TERM
 
 if [ ! -s "${RESULT_FILE}" ]; then
   log_err "The decision proof could not run."
@@ -211,42 +240,77 @@ echo
 if passed allow; then
   printf "${C_GREEN}✓${C_RESET} %s\n" "Authorized MQTT publish was delivered"
   printf "  ${C_DIM}%s${C_RESET}\n" "testuser → public/demo/temperature → reached the subscriber"
-else
+elif checked allow; then
   printf "${C_RED}✗${C_RESET} %s\n" "Authorized MQTT publish did NOT reach the subscriber"
+else
+  not_checked "Authorized MQTT publish"
 fi
 echo
 
+# The refusal is stated only when the proof established it: the broker's own
+# record names this run's attempt and the client reported no acknowledgement.
+# A publish that merely failed is reported as not established, never as
+# refused — and never as accepted either, unless the proof's own explanation
+# says so.
+#
+# The proof passes "deny" and "deny_recorded" together or not at all. The
+# record is shown here only when both passed, so this run never shows a
+# recorded refusal next to a refusal that was not established.
 if passed deny; then
   printf "${C_GREEN}✓${C_RESET} %s\n" "Restricted publish was refused"
   printf "  ${C_DIM}%s${C_RESET}\n" "testuser → restricted/ops/config → blocked"
-  printf "  ${C_DIM}%s${C_RESET}\n" "because restricted/# is admin-only and testuser is not an admin"
+  deny_reason="$(result deny_reason 2>/dev/null || true)"
+  if [ "${deny_reason}" = "acl_role_not_in_topic_scope" ]; then
+    printf "  ${C_DIM}%s${C_RESET}\n" "because restricted/# is admin-only and testuser is not an admin"
+  else
+    printf "  ${C_DIM}%s${C_RESET}\n" "the broker's recorded reason: ${deny_reason:-none given}"
+  fi
+elif checked deny; then
+  printf "${C_RED}✗${C_RESET} %s\n" "A refusal of the restricted publish was NOT established"
+  deny_detail="$(result deny_detail 2>/dev/null || true)"
+  if [ -n "${deny_detail}" ]; then
+    printf "  ${C_DIM}%s${C_RESET}\n" "${deny_detail}"
+  fi
 else
-  printf "${C_RED}✗${C_RESET} %s\n" "Restricted publish was NOT refused"
+  not_checked "Restricted publish"
 fi
 echo
 
-if passed deny_recorded; then
+if passed deny && passed deny_recorded; then
   printf "${C_GREEN}✓${C_RESET} %s\n" "The refusal was recorded as an attributable decision"
   deny_record="$(result deny_record 2>/dev/null || true)"
   if [ -n "${deny_record}" ]; then
     printf "  ${C_DIM}%s${C_RESET}\n" "${deny_record}"
   fi
+elif checked deny_recorded; then
+  printf "${C_RED}✗${C_RESET} %s\n" "No refusal record is attributed to this run's attempt"
+  deny_recorded_detail="$(result deny_recorded_detail 2>/dev/null || true)"
+  if [ -n "${deny_recorded_detail}" ]; then
+    printf "  ${C_DIM}%s${C_RESET}\n" "${deny_recorded_detail}"
+  fi
 else
-  printf "${C_RED}✗${C_RESET} %s\n" "No decision record was found for the refusal"
+  not_checked "Decision record"
 fi
 echo
 
 # Scope matters more than the checkmark here. This check validates the system
-# and action audit chain — logins, policy and topic-rule changes, access
-# decisions. Per-message payload evidence is a separate chain that this
-# release does not expose through the API, so it is not claimed.
+# and action audit chain: sign-ins, administrative changes, identity and role
+# changes, policy and topic-rule changes — the scope README.md gives under
+# "Trust and evidence scope". MQTT decision records, the refusal shown above
+# among them, are recorded and reviewed separately; the chain does not cover
+# them, so they are named as not covered. Per-message payload evidence is a
+# separate chain that this release does not expose through the API, so it is
+# not claimed.
 if passed audit_chain; then
   entries="$(result audit_chain_entries 2>/dev/null || true)"
   printf "${C_GREEN}✓${C_RESET} %s\n" "Evidence verified: system and action audit chain"
   printf "  ${C_DIM}%s${C_RESET}\n" "${entries:-?} entries hash-checked, chain intact"
-  printf "  ${C_DIM}%s${C_RESET}\n" "scope: access decisions, logins, policy and topic-rule changes"
-else
+  printf "  ${C_DIM}%s${C_RESET}\n" "scope: sign-ins, administrative changes, identity and role changes, policy and topic-rule changes"
+  printf "  ${C_DIM}%s${C_RESET}\n" "not covered: MQTT decision records such as the refusal above — they are recorded and reviewed separately"
+elif checked audit_chain; then
   printf "${C_RED}✗${C_RESET} %s\n" "Audit chain did not validate"
+else
+  not_checked "Audit chain"
 fi
 
 passed_count="$(result checks_passed 2>/dev/null || echo '?')"
@@ -256,7 +320,7 @@ if [ "${proof_status}" -ne 0 ]; then
   echo
   log_warn "${passed_count}/${total_count} checks passed — see the detail below."
   echo
-  grep -E '^\[(PASS|FAIL)\]|^ ' "${PROOF_LOG}" | sed -n '1,40p'
+  grep -E '^\[(PASS|FAIL)\]|^       ' "${PROOF_LOG}" | sed -n '1,40p'
   echo
   log_info "Run './trailmq doctor' and './trailmq logs backend'."
 fi
@@ -276,10 +340,22 @@ EOF
 
 print_evaluation_credentials "${RECIPE}"
 
-cat <<EOF
+# Only a refusal the proof attributed to this run is promised in the UI.
+if passed deny && passed deny_recorded; then
+  cat <<EOF
 
   ${C_DIM}Log in as testadmin. Activity → filter Outcome: Denied shows the
   refusal you just triggered, with who, what, where and why.${C_RESET}
+EOF
+else
+  cat <<EOF
+
+  ${C_DIM}Log in as testadmin to look around. This run did not establish a
+  refusal, so Activity may show none for it.${C_RESET}
+EOF
+fi
+
+cat <<EOF
 
 ${C_BOLD}Next${C_RESET}
   ${C_GREEN}./trailmq connect${C_RESET}   Connect your own MQTT client

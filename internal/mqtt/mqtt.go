@@ -53,9 +53,20 @@ const (
 // access policy worked, the other means nothing was proven.
 var ErrNotAuthorized = errors.New("the broker refused this identity")
 
-// ErrRefused reports a publish the broker did not acknowledge — either no
-// PUBACK arrived, or the broker closed the connection instead.
-var ErrRefused = errors.New("the broker did not accept the publish")
+// ErrUnacknowledged reports a publish that was sent and not acknowledged:
+// either no PUBACK arrived in time, or the connection ended first — in which
+// case the error also matches ErrClosed.
+//
+// It deliberately does not say "refused". MQTT 3.1.1 has no negative
+// acknowledgement, so a publish the broker's policy denied, one the network
+// lost on the way, and one whose PUBACK was lost on the way back all look
+// exactly like this to the client. Which of them happened is the broker's to
+// say, not this package's to guess.
+var ErrUnacknowledged = errors.New("the broker did not acknowledge the publish")
+
+// ErrNotSent reports a publish that could not be written to the connection,
+// so the broker cannot have decided anything about it.
+var ErrNotSent = errors.New("the publish could not be sent")
 
 // ErrClosed reports that the broker closed the connection.
 var ErrClosed = errors.New("the broker closed the connection")
@@ -74,8 +85,11 @@ type Options struct {
 	// ServerName is the name verified in the broker's certificate. Empty means
 	// the host part of Address.
 	ServerName string
-	// Timeout bounds connecting and every synchronous exchange.
+	// Timeout bounds connecting as a whole: TCP, TLS and the MQTT handshake
+	// together. Zero means fifteen seconds.
 	Timeout time.Duration
+	// AckTimeout bounds the wait for a PUBACK. Zero means ten seconds.
+	AckTimeout time.Duration
 }
 
 func (o Options) timeout() time.Duration {
@@ -83,6 +97,13 @@ func (o Options) timeout() time.Duration {
 		return 15 * time.Second
 	}
 	return o.Timeout
+}
+
+func (o Options) ackTimeout() time.Duration {
+	if o.AckTimeout <= 0 {
+		return 10 * time.Second
+	}
+	return o.AckTimeout
 }
 
 // Message is an incoming application message.
@@ -104,6 +125,8 @@ type Client struct {
 	closed   bool
 	readErr  error
 	readDone chan struct{}
+
+	ackWait time.Duration
 }
 
 // Connect opens a TLS connection and completes the MQTT handshake.
@@ -124,7 +147,11 @@ func Connect(ctx context.Context, opts Options) (*Client, error) {
 		serverName = host
 	}
 
-	dialer := &net.Dialer{Timeout: opts.timeout()}
+	// One deadline for the whole handshake, so a peer that accepts the
+	// connection and then says nothing is given up on after Timeout, not
+	// after Timeout for each step.
+	deadline := time.Now().Add(opts.timeout())
+	dialer := &net.Dialer{Deadline: deadline}
 	conn, err := tls.DialWithDialer(dialer, "tcp", opts.Address, &tls.Config{
 		RootCAs:    pool,
 		ServerName: serverName,
@@ -141,6 +168,7 @@ func Connect(ctx context.Context, opts Options) (*Client, error) {
 		subacks:  make(chan uint16, 8),
 		nextID:   1,
 		readDone: make(chan struct{}),
+		ackWait:  opts.ackTimeout(),
 	}
 
 	if err := c.sendConnect(opts); err != nil {
@@ -150,7 +178,7 @@ func Connect(ctx context.Context, opts Options) (*Client, error) {
 
 	// CONNACK is read synchronously, before the reader goroutine starts, so a
 	// refusal is reported as a refusal rather than as a closed connection.
-	if err := c.readConnack(opts.timeout()); err != nil {
+	if err := c.readConnack(time.Until(deadline)); err != nil {
 		conn.Close()
 		return nil, err
 	}
@@ -321,10 +349,11 @@ func (c *Client) Subscribe(ctx context.Context, filter string, qos byte) error {
 
 // Publish sends an application message.
 //
-// At QoS 1 it waits for the broker's PUBACK, which is what makes a refusal
-// observable: TrailMQ does not acknowledge a publish its policy denies, and
-// may close the connection instead. Both outcomes return ErrRefused, so a
-// caller proving enforcement gets a decision rather than a timeout.
+// At QoS 1 it waits for the broker's PUBACK. TrailMQ does not acknowledge a
+// publish its policy denies and closes the connection instead; a missing
+// acknowledgement returns ErrUnacknowledged, also matching ErrClosed when the
+// connection ended. That is an observation, not a verdict: a caller proving
+// enforcement has to ask the broker what it decided.
 func (c *Client) Publish(ctx context.Context, topic string, payload []byte, qos byte) error {
 	var body []byte
 	body = appendString(body, topic)
@@ -338,13 +367,13 @@ func (c *Client) Publish(ctx context.Context, topic string, payload []byte, qos 
 
 	flags := qos << 1
 	if err := c.send(pktPUBLISH, flags, body, 10*time.Second); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", ErrNotSent, err)
 	}
 	if qos == 0 {
 		return nil
 	}
 
-	deadline := time.NewTimer(10 * time.Second)
+	deadline := time.NewTimer(c.ackWait)
 	defer deadline.Stop()
 
 	for {
@@ -354,12 +383,12 @@ func (c *Client) Publish(ctx context.Context, topic string, payload []byte, qos 
 				return nil
 			}
 		case <-c.readDone:
-			// The broker closed the connection rather than acknowledging.
-			return ErrRefused
+			// The connection ended instead of an acknowledgement arriving.
+			return fmt.Errorf("%w: %w", ErrUnacknowledged, ErrClosed)
 		case <-ctx.Done():
-			return ctx.Err()
+			return fmt.Errorf("%w: %w", ErrUnacknowledged, ctx.Err())
 		case <-deadline.C:
-			return ErrRefused
+			return ErrUnacknowledged
 		}
 	}
 }

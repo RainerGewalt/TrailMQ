@@ -2,8 +2,10 @@ package scenario
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
-	"time"
+	"strings"
 
 	"github.com/RainerGewalt/TrailMQ/internal/verification"
 )
@@ -40,8 +42,13 @@ func (o Outcome) Succeeded() bool { return o.Result.Passed() }
 func Run(ctx context.Context, sc *Scenario, env *verification.Environment) ([]Outcome, error) {
 	outcomes := make([]Outcome, 0, len(sc.Steps))
 
+	r, err := newRun(sc, env)
+	if err != nil {
+		return outcomes, err
+	}
+
 	for _, step := range sc.Steps {
-		outcome, err := runStep(ctx, sc, env, step)
+		outcome, err := r.step(ctx, step)
 		if err != nil {
 			return outcomes, err
 		}
@@ -57,41 +64,77 @@ func Run(ctx context.Context, sc *Scenario, env *verification.Environment) ([]Ou
 	return outcomes, nil
 }
 
-func runStep(ctx context.Context, sc *Scenario, env *verification.Environment, step Step) (Outcome, error) {
+// run is the state one execution of a scenario carries between its steps.
+type run struct {
+	sc  *Scenario
+	env *verification.Environment
+
+	// id marks every client id of this execution. The broker attributes a
+	// decision record by client id, so the plant-facing name alone would let
+	// yesterday's demonstration stand in for today's.
+	id string
+
+	// recorded holds, per topic, what the broker recorded about the publish a
+	// publish_denied step attempted. A decision_record step reports that —
+	// the record of this execution's own attempt — instead of searching for
+	// any denial of the topic.
+	recorded map[string]verification.Result
+}
+
+func newRun(sc *Scenario, env *verification.Environment) (*run, error) {
+	raw := make([]byte, 4)
+	if _, err := rand.Read(raw); err != nil {
+		return nil, fmt.Errorf("could not draw a run id: %w", err)
+	}
+	return &run{
+		sc:       sc,
+		env:      env,
+		id:       hex.EncodeToString(raw),
+		recorded: map[string]verification.Result{},
+	}, nil
+}
+
+func (r *run) step(ctx context.Context, step Step) (Outcome, error) {
+	env := r.env
 	outcome := Outcome{Step: step}
 
 	switch step.Kind {
 	case PublishDenied:
-		actor, id, err := identity(sc, env, step.Actor)
+		actor, id, err := r.identity(step.Actor)
 		if err != nil {
 			return outcome, err
 		}
 		outcome.Actor = actor
 
-		outcome.Result = env.ExpectPublishDenied(ctx, verification.DenialSpec{
+		deny, recorded := env.ProveDenial(ctx, r.readerToken(ctx), verification.DenialSpec{
 			Publisher: id,
 			Topic:     step.Topic,
 			Payload:   []byte(step.Payload),
 		})
+		r.recorded[step.Topic] = recorded
+
+		outcome.Result = deny
 		outcome.Technical = []Field{
-			{"Client", actor.Client},
+			{"Client", id.ClientID},
 			{"Identity", actor.Identity},
 			{"Action", "publish"},
 			{"Topic", step.Topic},
-			{"Decision", decisionWord(outcome.Result.Passed(), "DENIED", "ALLOWED")},
 		}
-		if where, ok := outcome.Result.Facts["denied_at"]; ok {
-			outcome.Technical = append(outcome.Technical, Field{"Refused at", where})
+		// A decision is named only where the proof established one. For a
+		// step that failed, the observations below are the whole account.
+		if deny.Passed() {
+			outcome.Technical = append(outcome.Technical, Field{"Decision", "DENIED"})
 		}
+		outcome.Technical = append(outcome.Technical, observations(deny)...)
 
 	case PublishDelivered:
-		actor, publisher, err := identity(sc, env, step.Actor)
+		actor, publisher, err := r.identity(step.Actor)
 		if err != nil {
 			return outcome, err
 		}
 		outcome.Actor = actor
 
-		_, observer, err := identity(sc, env, step.Observer)
+		_, observer, err := r.identity(step.Observer)
 		if err != nil {
 			return outcome, err
 		}
@@ -105,7 +148,7 @@ func runStep(ctx context.Context, sc *Scenario, env *verification.Environment, s
 			Payload:    payload,
 		})
 		outcome.Technical = []Field{
-			{"Client", actor.Client},
+			{"Client", publisher.ClientID},
 			{"Identity", actor.Identity},
 			{"Action", "publish"},
 			{"Topic", step.Topic},
@@ -114,7 +157,18 @@ func runStep(ctx context.Context, sc *Scenario, env *verification.Environment, s
 		}
 
 	case DecisionRecord:
-		outcome.Result = env.FindDecisionRecord(ctx, step.Topic, 10*time.Second)
+		recorded, attempted := r.recorded[step.Topic]
+		if !attempted {
+			// Nothing is looked up: a denial of this topic found without an
+			// attempt of this execution behind it would be somebody else's.
+			recorded = verification.Result{
+				Key:    "deny_recorded",
+				Title:  "Denial recorded and attributed to this attempt",
+				Status: verification.Fail,
+				Detail: "No publish to " + step.Topic + " was attempted earlier in this scenario, so there is no decision of this run to look up.",
+			}
+		}
+		outcome.Result = recorded
 		outcome.Technical = []Field{{"Topic", step.Topic}}
 		if record, ok := outcome.Result.Facts["deny_record"]; ok {
 			outcome.Technical = append(outcome.Technical, Field{"Record", record})
@@ -127,20 +181,50 @@ func runStep(ctx context.Context, sc *Scenario, env *verification.Environment, s
 	return outcome, nil
 }
 
-// identity binds a scenario actor to a real evaluation identity, using the
-// scenario's client id so the decision record carries the plant-facing name.
-func identity(sc *Scenario, env *verification.Environment, key string) (Actor, verification.Identity, error) {
-	actor, ok := sc.Actor(key)
+// identity binds a scenario actor to a real evaluation identity.
+//
+// The client id is the scenario's plant-facing name followed by this
+// execution's id — "line07-hmi-3f9a1c2e" — so the decision record still reads
+// in plant vocabulary and can still be told apart from every other time the
+// scenario was shown.
+func (r *run) identity(key string) (Actor, verification.Identity, error) {
+	actor, ok := r.sc.Actor(key)
 	if !ok {
 		return Actor{}, verification.Identity{}, fmt.Errorf("the scenario does not define actor %q", key)
 	}
 
-	id, err := env.Identity(actor.Identity, actor.Client)
+	id, err := r.env.Identity(actor.Identity, actor.Client+"-"+r.id)
 	if err != nil {
 		return actor, verification.Identity{}, fmt.Errorf(
 			"actor %q needs the evaluation identity %q: %w", actor.Key, actor.Identity, err)
 	}
 	return actor, id, nil
+}
+
+// readerToken signs in as the evaluation's administrator, whose role may read
+// the decision records. A failed sign-in yields no token, and the lookup then
+// reports the decision as not determined rather than guessing.
+func (r *run) readerToken(ctx context.Context) string {
+	admin, err := r.env.Identity("testadmin", "")
+	if err != nil {
+		return ""
+	}
+	_, token := r.env.APIAuthentication(ctx, admin)
+	return token
+}
+
+// observations turns a result's notes — "Broker decided: …", "Client
+// observed: …" — into fields, keeping the two statements apart.
+func observations(result verification.Result) []Field {
+	var fields []Field
+	for _, note := range result.Notes {
+		label, value, ok := strings.Cut(note, ":")
+		if !ok {
+			continue
+		}
+		fields = append(fields, Field{strings.TrimSpace(label), strings.TrimSpace(value)})
+	}
+	return fields
 }
 
 func decisionWord(ok bool, expected, unexpected string) string {

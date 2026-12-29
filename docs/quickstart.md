@@ -69,9 +69,12 @@ Expected result:
 [PASS] Runtime ready
 [PASS] MQTT TLS listener accepts authenticated clients
 [PASS] Authorized publish reached the subscriber   public/demo/temperature
-[PASS] Unauthorized publish was blocked            restricted/ops/config
-[PASS] Denial recorded with user, role, action and topic
 [PASS] REST API authentication issues a token
+[PASS] Unauthorized publish was blocked            restricted/ops/config
+       Broker decided:  denied — acl_role_not_in_topic_scope
+       Client observed: no acknowledgement; the connection ended after the PUBLISH was sent
+[PASS] Denial recorded and attributed to this attempt
+       DENY client="trailmq-verify-restricted-…" user="testuser" action=publish topic="restricted/ops/config" reason=acl_role_not_in_topic_scope recorded=…
 [PASS] System/action audit chain intact
 
 7/7 checks passed
@@ -80,6 +83,33 @@ Expected result:
 This is the core product proof: authenticated traffic flows, unauthorized
 traffic is blocked, the reason is attributable, and the recorded system/action
 history still forms a valid hash chain.
+
+The two denial checks report two things separately: what the broker decided,
+read from its decision record, and what the client observed. Over MQTT 3.1.1 a
+refused publish is not answered — the broker closes the connection, which a
+network fault does too — so the client's failure alone proves nothing. The
+checks pass together or not at all, and only when the record names this run's
+attempt — its client id, which is drawn fresh for every run, the user, the
+action, the exact topic, and a time not before the attempt — and the client
+reported no acknowledgement. A client that had to be stopped, or ended without
+leaving a trace, reports nothing: whether it was acknowledged is then not
+known, the proof says so, and the record decides. A denial left behind by an
+earlier run, another user or another topic is not counted. If the attempt
+cannot be attributed — the publish was not sent, the record is missing or says
+"accepted", the client's observation contradicts the record, or the API cannot
+be read — both checks fail and say which, and the run does not claim that the
+denial was enforced.
+
+One limit of this attribution: the client id is chosen by the proof, not issued
+by the broker. Someone who learns the id and the user's password while a run is
+in progress — both are arguments of the client the run starts — and publishes
+under them can produce the record the checks accept, even if the proof's own
+publish was lost on the way.
+
+The restricted publish is given 20 seconds (`TRAILMQ_VERIFY_CLIENT_TIMEOUT`),
+and its record is looked up for 10 seconds (`TRAILMQ_VERIFY_RECORD_WAIT`); both
+take whole seconds from 1 to 3600. A request the API accepts and does not
+answer is given up after 20 seconds.
 
 ## 3. Read the decision
 

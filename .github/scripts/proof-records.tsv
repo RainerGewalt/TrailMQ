@@ -1,0 +1,74 @@
+# TrailMQ — crafted answers of GET /api/v1/audit/messages, and what the two
+# readers of the decision records must make of each.
+#
+# The answers are the files of the same name in .github/scripts/proof-records/.
+# Every one is read for the same attempt: client id
+# trailmq-verify-restricted-aaaaaaaaaaaa, user testuser, action publish, topic
+# restricted/ops/config, not before 2026-12-28T09:00:00Z.
+#
+# .github/scripts/proof-controls.sh holds scripts/decision-records.awk to the
+# "shell" column, and internal/verification/records_test.go holds the
+# launcher's reader to the "launcher" column. The columns differ in one row,
+# and may differ only that way: the shell reader says "unreadable" for
+# something it does not decode. It must never say "denied" where the launcher
+# does not.
+#
+# Columns, tab-separated: answer, shell, launcher, what is special about it.
+01-good	denied	denied	a refusal as 3.1.2 records it
+02-ts-no-fraction	denied	denied	a timestamp without a fraction of a second
+03-ts-1ms-before	contradicted	contradicted	dated in the second before the attempt
+04-ts-offset-same-instant	unreadable	unreadable	a timestamp with a UTC offset instead of Z
+05-topic-prefix	contradicted	contradicted	a refusal for a topic below the attempt's
+06-topic-shorter	contradicted	contradicted	a refusal for a topic above the attempt's
+07-reason-escaped-quote	denied	denied	quotes and braces inside the reason
+08-reason-brackets	denied	denied	brackets inside the reason
+09-other-cid-suffix	none	none	a client id that only starts like this run's
+10-server-ignores-filter	none	none	somebody else's refusal, handed over anyway
+11-two	several	several	two refusals under the client id
+12-subscribe	contradicted	contradicted	a refused subscribe under the client id
+13-other-user	contradicted	contradicted	a refusal naming another user
+14-empty-reason	unreadable	unreadable	a refusal without a reason
+15-empty	none	none	an empty list
+16-items-null	unreadable	unreadable	null in place of the list
+17-truncated	unreadable	unreadable	an answer cut short
+18-html	unreadable	unreadable	an error page
+19-empty-body	unreadable	unreadable	no answer at all
+20-spaces-after-colon	denied	denied	spaces after the colons
+21-pretty-multiline	denied	denied	indented over several lines
+22-reversed-order	denied	denied	the keys in another order
+23-nested-clientid-first	none	none	this run's id only inside a nested object; the record's own id is another
+24-injected-clientid-in-string	none	none	this run's id only inside another id's text
+25-unicode-escaped-cid	denied	denied	the client id written with a \u escape below U+0080
+26-denied-and-accepted	accepted	accepted	a refusal and an accepted publish under the client id
+27-items-text-in-filter	denied	denied	the text "items":[ inside a string before the list
+28-duplicate-key	unreadable	unreadable	the client id given twice, this run's first
+29-no-denied-fields	contradicted	contradicted	a refusal that names neither action nor topic
+30-uppercase-keys	unreadable	unreadable	the keys in upper case
+31-escaped-slash-topic	denied	denied	the topic written with escaped slashes
+32-day-before	contradicted	contradicted	dated the day before the attempt
+33-reason-is-a-number	unreadable	unreadable	a number where a text is expected
+34-reason-is-null	unreadable	unreadable	null for the reason, which reads as no reason
+35-reason-with-escaped-newline	unreadable	unreadable	a line break inside the reason
+36-reason-with-non-ascii-escape	unreadable	denied	a \u escape above U+007F, which the shell reader does not decode
+37-reason-in-plain-utf8	denied	denied	the same character written as UTF-8
+38-text-after-the-answer	unreadable	unreadable	text after the closing brace
+39-reason-is-an-object	unreadable	unreadable	an object where a text is expected
+40-date-that-does-not-exist	unreadable	unreadable	30 February
+41-duplicate-key-own-id-last	unreadable	unreadable	the client id given twice, this run's last
+42-two-lists	unreadable	unreadable	the list given twice
+43-comma-before-the-end	unreadable	unreadable	a comma before the closing bracket
+44-own-id-only-in-a-nested-list	none	none	this run's id only inside a nested list
+45-nested-value-beside-own-fields	denied	denied	a nested value next to the record's own fields
+46-list-holds-a-number	unreadable	unreadable	a number where a record is expected
+47-reason-with-escaped-tab-u	unreadable	unreadable	a tab inside the reason, written as \u0009
+48-lowercase-z	unreadable	unreadable	a timestamp ending in a lower-case z
+49-items-is-an-object	unreadable	unreadable	an object in place of the list
+51-key-with-ascii-escape	denied	denied	a key written with a \u escape below U+0080
+52-number-with-leading-zero	unreadable	unreadable	a number JSON does not allow
+53-accepted-as-value-change	accepted	accepted	an accepted publish as 3.1.2 answered it: the payload was new to the topic
+54-accepted-repeated-payload	accepted	accepted	an accepted publish as 3.1.2 answered it: the payload repeated the last one
+55-value-change-on-another-topic	none	none	an accepted publish to another topic under the client id
+56-topic-is-an-object	unreadable	unreadable	an object where the record's topic belongs; the refusal fields are in order
+57-user-is-a-list	unreadable	unreadable	a list where the user belongs
+58-topic-is-a-number	unreadable	unreadable	a number where the record's topic belongs; the refusal fields are in order
+59-topic-with-escaped-newline	unreadable	unreadable	a line break inside the record's topic; the refusal fields are in order
